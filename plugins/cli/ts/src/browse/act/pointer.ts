@@ -953,7 +953,7 @@ export async function dismissedConsent(page: Page, element: Element, x: number, 
     const input = inputOf(page);
     let clicked = false;
     try {
-      await input.gesture("click", async () => {
+      const press = async () => {
         await input.pointer.move(tx, ty, false);
         const afterMove = await prepareAction(page, button, 0.5, 0.5, false, false);
         if (!afterMove.box || afterMove.cover) return;
@@ -963,7 +963,8 @@ export async function dismissedConsent(page: Page, element: Element, x: number, 
         await input.pointer.down("left");
         await input.pointer.up("left");
         clicked = true;
-      });
+      };
+      await input.gesture("click", () => input.withoutModifiers(press), { keepHeld: true });
     } catch (error) {
       if (error instanceof ConnectionLost || error instanceof OutcomeUnknown) throw error;
       if (error instanceof BrowseError) return false;
@@ -1157,6 +1158,7 @@ export async function click(
     }
     for (let number = 1; number <= count; number += 1) await mouse.click(x, y, which, number, false, false);
   };
+  if (modified) await page.requireVisible();
   await expectInput(
     page,
     element.frame,
@@ -1199,6 +1201,7 @@ export async function mouseClickAt(
     }
     for (let number = 1; number <= count; number += 1) await mouse.click(x, y, which, number, false, false);
   };
+  if (modified) await page.requireVisible();
   await expectInput(
     page,
     page.mainFrame,
@@ -1258,7 +1261,8 @@ export async function mouseClickBatch(
   const humanize = Boolean(options.humanize);
   const input = inputOf(page);
   const mouse = input.pointer;
-  const allowNative = input.modifierBits === 0 && !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
+  const modified = input.modifierBits !== 0;
+  const allowNative = !modified && !humanize && page.frameSessions.size === 0 && (await canUseNativeClickBatch(page));
   const anyOver = await anyOverFrame(page, coords);
   const expectedPresses = coords.length * count;
   const last = coords[coords.length - 1] as [number, number];
@@ -1285,6 +1289,7 @@ export async function mouseClickBatch(
       }
     }
   };
+  if (modified) await page.requireVisible();
   await expectInput(
     page,
     page.mainFrame,

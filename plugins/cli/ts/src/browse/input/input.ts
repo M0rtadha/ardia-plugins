@@ -69,12 +69,13 @@ export class Input implements PageInput {
   readonly heldKeys: HeldKeys = new Map();
   mouse: Mouse | null = null;
   heldTouch: { x: number; y: number; id: number } | null = null;
+  private unmodified = false;
 
   constructor(readonly page: Page) {}
 
   bind(viewport: Viewport): void {
     if (this.mouse !== null) return;
-    this.mouse = new Mouse(this.page, () => this.modifierBits);
+    this.mouse = new Mouse(this.page, () => (this.unmodified ? 0 : this.modifierBits));
     const [width, height] = viewport ?? [1280, 800];
     const random = rng();
     const x = random.uniform(0.3, 0.7) * width;
@@ -104,6 +105,15 @@ export class Input implements PageInput {
     for (const modifier of added.reverse()) await this.modifierKey("keyUp", modifier);
   }
 
+  async withoutModifiers(run: () => Promise<void>): Promise<void> {
+    this.unmodified = true;
+    try {
+      await run();
+    } finally {
+      this.unmodified = false;
+    }
+  }
+
   private async modifierKey(type: "rawKeyDown" | "keyUp", modifier: string): Promise<void> {
     const [key, code, windowsVirtualKeyCode] = MODIFIER_KEYS[modifier] as readonly [string, string, number];
     const bit = MODIFIER_BITS[modifier] as number;
@@ -126,12 +136,15 @@ export class Input implements PageInput {
         this.heldTouch = null;
       }
     }
+    const failed: unknown[] = [];
     for (const [key, params] of [...this.heldKeys]) {
       const up: Record<string, unknown> = {};
       for (const name of ["key", "code", "windowsVirtualKeyCode"]) if (Object.hasOwn(params, name)) up[name] = params[name];
       up["type"] = "keyUp";
       try {
         await this.page.send("Input.dispatchKeyEvent", up, { inputEvent: true, timeout: RELEASE_TIMEOUT });
+      } catch (error) {
+        failed.push(error);
       } finally {
         this.heldKeys.delete(key);
       }
@@ -151,6 +164,7 @@ export class Input implements PageInput {
         mouse.pressedButton = null;
       }
     }
+    if (failed.length > 0) throw failed[0];
   }
 
   async releaseAll(): Promise<boolean> {
