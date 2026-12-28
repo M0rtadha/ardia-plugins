@@ -566,6 +566,28 @@ describe("page and tab helpers", () => {
     ]);
   });
 
+  test("closeTab(page) forgets the handle of the tab it closed", async () => {
+    const { requests, result } = await once(`
+      const kept = await openTab('https://x.test/kept');
+      await openTab('https://x.test/new', { activate: true });
+      const before = tabs.length;
+      await closeTab(page);
+      const left = tabs.map((tab) => tab.targetId);
+      const again = await getTabByTargetId('T4').catch((error) => error.message);
+      return [before, left, kept.targetId, again];
+    `, (request) => {
+      const argv = request["argv"] as string[];
+      if (argv[1] === "new") {
+        const id = argv[2]?.endsWith("/kept") ? "3" : "4";
+        return { ok: true, text: "", data: { tabId: `t${id}`, targetId: `T${id}`, url: argv[2] } };
+      }
+      if (argv[1] === "close") return { ok: true, text: "", data: { closed: "t4", targetId: "T4" } };
+      return PLAIN(request);
+    });
+    expect(result["value"]).toEqual([2, ["T3"], "T3", 'No tab matched "T4"']);
+    expect(argvOf(requests).slice(0, 3)).toEqual([["tab", "new", "https://x.test/kept"], ["tab", "new", "https://x.test/new"], ["tab", "close"]]);
+  });
+
   test("page.fetch runs fetch in the page with the tab's cookies and parses JSON", async () => {
     const { requests, result } = await once(`
       const got = await page.fetch('/api/items?x=1', { method: 'post', body: { a: 1 } });
