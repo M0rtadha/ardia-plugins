@@ -6,6 +6,7 @@
     "menuitemcheckbox", "menuitemradio", "slider", "spinbutton", "switch", "tab", "treeitem", "searchbox"]);
   const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
   const suggestionWatches = new WeakMap();
+  const labelsOf = new Map();
   let reactionWatch = null;
   const SUGGESTION_ATTRIBUTES = ["hidden", "style", "class", "id", "role", "aria-busy", "aria-selected", "aria-disabled", "aria-label", "data-value",
     "value", "aria-controls", "aria-owns", "aria-expanded", "aria-activedescendant"];
@@ -699,14 +700,26 @@
       const TICK_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
       const besides = (el, wanted) => [el.previousElementSibling, el.nextElementSibling].find((one) => one && wanted(one)) || null;
       const drawsTick = (el) => !!el && el.tagName !== "INPUT" && el.hasAttribute("aria-checked") && TICK_ROLES.has(roleOf(el));
-      const shownFor = (el) => (el.tagName !== "INPUT" || el.getAttribute("aria-hidden") !== "true" ? null : drawsTick(el.parentElement) ? el.parentElement : besides(el, (one) => drawsTick(one) && sameSetting(el, one)));
+      const switchOf = (el) => (el.tagName !== "INPUT" || el.getAttribute("aria-hidden") !== "true" ? null : drawsTick(el.parentElement) ? el.parentElement : besides(el, (one) => drawsTick(one) && sameSetting(el, one)));
+      const shownFor = (el) => {
+        const shown = switchOf(el);
+        return shown && inReach(shown, el) ? shown : null;
+      };
       const sameSetting = (input, one) => {
         const labels = labelsFor(input);
-        const named = (one.getAttribute("aria-labelledby") || "").split(/\s+/);
-        if (!labels.length || labels.some((label) => label.id && named.includes(label.id))) return true;
-        const said = labels.map((label) => norm(label.textContent || ""));
-        const name = norm(one.getAttribute("aria-label") || one.textContent || "");
-        return stateOf(one) === tick(input) && !labelsFor(one).length && (!name || said.includes(name));
+        const refs = refsOf(one);
+        if (labels.some((label) => refs.includes(label))) return true;
+        const names = (el) => [...labelsFor(el).map((label) => norm(label.textContent || "")), nameOf(el)].filter(Boolean);
+        const own = names(input);
+        if (!own.length) return true;
+        const other = names(one);
+        if (!other.length) other.push(norm(one.textContent || ""));
+        return stateOf(one) === tick(input) && other.some((name) => !name || own.includes(name));
+      };
+      const refsOf = (el) => (el.getAttribute("aria-labelledby") || "").split(/\s+/).map((id) => id && el.getRootNode().getElementById?.(id)).filter(Boolean);
+      const nameOf = (el) => {
+        const label = norm(el.getAttribute("aria-label") || "");
+        return norm(refsOf(el).map((ref) => (ref === el ? label : ref.innerText || ref.textContent || ref.getAttribute("aria-label") || "")).join(" ")) || label;
       };
       const backing = (el) => (el.tagName === "INPUT" ? null : [...el.children].find((one) => shownFor(one) === el) || besides(el, (one) => shownFor(one) === el));
       const ticks = (el) => el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio") && (!roleOf(el) || TICK_ROLES.has(roleOf(el))) && !shownFor(el);
@@ -718,11 +731,11 @@
         }
         return true;
       };
-      const labelsOf = new Map();
       const labelsFor = (el) => {
         if (!el.id) return [];
         const home = el.getRootNode();
         if (!labelsOf.has(home)) {
+          if (!labelsOf.size) Promise.resolve().then(() => labelsOf.clear());
           const byId = new Map();
           for (const label of home.querySelectorAll("label[for]")) {
             if (!byId.has(label.htmlFor)) byId.set(label.htmlFor, []);
@@ -743,32 +756,42 @@
         return fits.find((label) => root.contains(label)) || fits[0] || null;
       };
       const stateOf = (el) => {
-        if (el.tagName === "INPUT") return shownFor(el) ? stateOf(shownFor(el)) : ticks(el) ? tick(el) : "";
+        if (el.tagName === "INPUT") return switchOf(el) ? stateOf(switchOf(el)) : ticks(el) ? tick(el) : "";
         const checked = el.getAttribute("aria-checked");
         return !checked || !TICK_ROLES.has(roleOf(el)) ? "" : checked === "mixed" ? "[-]" : checked === "true" ? "[x]" : "[ ]";
       };
       const saidBeside = (el, name) => {
         const holdsTick = (node) => node.nodeType === 1 && [node, ...node.querySelectorAll("input, [aria-checked]")].some((one) => ticks(one) || drawsTick(one));
+        const breaks = (node) => !row && node.nodeType === 1 && (BLOCK.test(node.tagName) || /^(block|flex|grid)$/.test(getComputedStyle(node).display));
         const says = (node) => norm((node.nodeType === 3 ? node.nodeValue : node.nodeType === 1 && shownOnPage(node) && node.innerText) || "");
-        for (let node = el, up = 0; node && node !== root && up < 3 && !isCell(node); node = node.parentElement, up += 1) {
+        for (let node = el, up = 0; node && node !== root && up < 3 && !isCell(node) && !(up && breaks(node)); node = node.parentElement, up += 1) {
           const texts = [];
           let crowded = false;
           for (const step of ["previousSibling", "nextSibling"]) {
             let beside = node[step];
             let text = "";
             while (beside && !(text = says(beside)) && !holdsTick(beside)) beside = beside[step];
-            if (text) texts.push(text.toLowerCase());
+            if (text && !breaks(beside)) texts.push(text.toLowerCase());
             else if (beside) crowded = true;
           }
           if (texts.length || crowded) return texts.some((text) => text.includes(name.toLowerCase()));
         }
         return false;
       };
-      const inputState = (el) => {
-        if (!ticks(el) || labelBeside(el)) return "";
-        const name = norm(el.getAttribute("aria-label") || "");
-        return name && !el.closest("label") && !labelsFor(el).some((label) => printed(label, el)) && !saidBeside(el, name) ? tick(el) + " " + name : tick(el);
+      const LINE = "tr, [role=row], li";
+      const partner = (el) => (el.tagName === "INPUT" ? switchOf(el) : backing(el));
+      const fullNameOf = (el) => nameOf(el) || (partner(el) ? nameOf(partner(el)) : "");
+      const unsaidName = (el) => {
+        const name = fullNameOf(el);
+        if (!name) return "";
+        const says = (one) => norm(one.innerText || "").toLowerCase().includes(name.toLowerCase());
+        const around = [el.closest("label"), ...labelsFor(el)].filter((label) => label && printed(label, el));
+        const refs = refsOf(el);
+        const line = el.closest(LINE);
+        const shared = line && refs.length && refs.every((ref) => ref !== el && ref.closest(LINE) === line && printed(ref, el));
+        return shared || around.some(says) || saidBeside(el, name) ? "" : name;
       };
+      const inputState = (el) => (!ticks(el) || labelBeside(el) ? "" : `${stateOf(el)} ${unsaidName(el)}`.trim());
       const ownState = (el) => {
         if (el.tagName === "LABEL") {
           const control = el.control;
@@ -783,7 +806,7 @@
         const label = el.closest("label");
         return label && label.control && label.control !== el && ticks(label.control) ? "" : state;
       };
-      const statesIn = (el) => Array.from(el.querySelectorAll("input, label, [aria-checked]"), (one) => (!walked(one, el) ? "" : one.tagName !== "INPUT" ? ownState(one) : !ticks(one) || labelBeside(one) ? "" : tick(one))).filter(Boolean);
+      const statesIn = (el) => Array.from(el.querySelectorAll("input, label, [aria-checked]"), (one) => (!walked(one, el) ? "" : one.tagName !== "INPUT" ? ownState(one) : !ticks(one) || labelBeside(one) ? "" : stateOf(one))).filter(Boolean);
       let owned = false;
       let buffer = "";
       let row = null;
@@ -825,7 +848,7 @@
         } finally {
           if (state) owned = false;
         }
-        if (state && row && !norm(buffer.slice(at))) buffer += norm(node.getAttribute("aria-label") || "") + " ";
+        if (state && row && !norm(buffer.slice(at))) buffer += (unsaidName(node) || (node.control ? unsaidName(node.control) : "")) + " ";
       };
       const oneLine = (node, state) => {
         row = { cells: 0 };
@@ -855,9 +878,8 @@
         }
         if (row && isCell(node) && row.cells++) buffer += " | ";
         const state = owned ? "" : ownState(node);
-        if (state && node.hasAttribute("aria-label") && !norm(node.textContent || "")) {
-          const name = norm(node.getAttribute("aria-label") || "");
-          buffer += ` ${state} ${saidBeside(node, name) ? "" : name} `;
+        if (state && !/^H[1-6]$/.test(tag) && !norm(node.textContent || "") && fullNameOf(node)) {
+          buffer += ` ${state} ${unsaidName(node)} `;
           return;
         }
         if (!state && !/^(INPUT|SELECT|TEXTAREA|IMG|A|BUTTON)$/.test(tag) && node.hasAttribute("aria-label") && !norm(node.textContent || "")) {
@@ -886,7 +908,7 @@
           return;
         }
         const block = BLOCK.test(tag) || style.display === "block" || style.display === "flex" || style.display === "grid";
-        if (tag !== "LI" && (state || (tag === "LABEL" && node.control && stateOf(node.control))) && !node.querySelector(LAYOUT_INSIDE) && (node.innerText || "").length <= 500) {
+        if (!/^(LI|H[1-6])$/.test(tag) && (state || (tag === "LABEL" && node.control && stateOf(node.control))) && !node.querySelector(LAYOUT_INSIDE) && (node.innerText || "").length <= 500) {
           if (block) flush();
           else if (isCell(node) && node.previousElementSibling) buffer += " | ";
           oneLine(node, state);

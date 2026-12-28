@@ -209,6 +209,63 @@ describe.skipIf(!CHROME)("read shows what a form holds, against headless Chrome"
     ).toEqual(["[x] Mute"]);
   });
 
+  test("a checkbox hidden from screen readers keeps its own name and state beside another switch", async () => {
+    const pair = (input: string, other: string, on = false): string => `<div><input type="checkbox" checked aria-hidden="true"${input}><button role="switch" aria-checked="${on}"${other}></button></div>`;
+    expect(await read(pair(' aria-label="Email"', ' aria-label="SMS"'))).toEqual(["[x] Email [ ] SMS"]);
+    expect(await read(pair(' aria-label="Email"', ' aria-label="SMS"', true))).toEqual(["[x] Email [x] SMS"]);
+    expect(await read(pair(' aria-label="Email"', ' aria-label="Email"', true))).toEqual(["[x] Email"]);
+    expect(await read(pair("", ' aria-label="SMS"', true))).toEqual(["[x] SMS"]);
+    expect(await read(pair("", ' aria-label="SMS"', true), "input")).toEqual(["[x] SMS"]);
+    expect(await read(pair("", ' aria-label="SMS"', true), "button")).toEqual(["[x] SMS"]);
+    expect(await read(pair(' aria-label="Email"', "", true))).toEqual(["[x] Email"]);
+    for (const [state, mark] of [["mixed", "[-]"], ["true", "[x]"], ["false", "[ ]"]]) {
+      for (const native of ["", " checked"]) {
+        const radix = `<form><button role="checkbox" aria-checked="${state}" aria-label="Select all"></button><input type="checkbox" aria-hidden="true"${native}></form>`;
+        for (const part of ["form", "button", "input"]) expect(await read(radix, part)).toEqual([`${mark} Select all`]);
+        const nested = `<span role="checkbox" aria-checked="${state}" aria-label="Select all"><input type="checkbox" aria-hidden="true"${native}></span>`;
+        for (const part of ["main", "span", "input"]) expect(await read(nested, part)).toEqual([`${mark} Select all`]);
+      }
+    }
+  });
+
+  test("a checkbox in a label keeps its name when the label doesn't say it", async () => {
+    expect(await read(`<label><input type="checkbox" checked aria-label="Agree"></label>`)).toEqual(["[x] Agree"]);
+    expect(await read(`<label><input type="checkbox" checked aria-label="Agree"> Terms</label>`)).toEqual(["[x] Agree Terms"]);
+    expect(await read(`<label><input type="checkbox" checked aria-label="Terms"> Terms apply</label>`)).toEqual(["[x] Terms apply"]);
+    expect(await read(`<label><input type="checkbox" checked aria-label="Agree"><span hidden>Agree</span></label>`)).toEqual(["[x] Agree"]);
+    expect(await read(`<label><input hidden type="checkbox" checked aria-label="Agree"><span class="slider"></span></label>`)).toEqual(["[x] Agree"]);
+    expect(await read(`<label><span role="switch" aria-checked="true" aria-label="Mute"></span> Sound</label>`)).toEqual(["[x] Mute Sound"]);
+  });
+
+  test("a control named by other text shows that name on its own line, and once on a shared one", async () => {
+    const control = (kind: string, id: string): string => (kind === "switch" ? `<button role="switch" aria-checked="true" aria-labelledby="${id}"></button>` : `<input type="checkbox" checked aria-labelledby="${id}">`);
+    for (const kind of ["switch", "checkbox"]) {
+      expect(await read(`<div id="t">Email alerts</div>${control(kind, "t")}`)).toEqual(["Email alerts", "[x] Email alerts"]);
+      expect(await read(`<div id="t">Email alerts</div><p id="s">${control(kind, "t")}</p>`, "#s")).toEqual(["[x] Email alerts"]);
+      expect(await read(`<p>${control(kind, "t")} <span id="t">Email alerts</span></p>`)).toEqual(["[x] Email alerts"]);
+      expect(await read(`<ul><li>${control(kind, "t")}<div id="t">Email alerts</div></li></ul>`)).toEqual(["- [x] Email alerts"]);
+      expect(await read(`<table><tr><td>${control(kind, "t")}<th id="t">Layla<td>Riyadh</table>`)).toEqual(["[x] | Layla | Riyadh"]);
+      expect(await read(`<p>${control(kind, "a b")}</p><i hidden id="a">Email</i><i hidden id="b">alerts</i>`)).toEqual(["[x] Email alerts"]);
+    }
+    expect(await read(`<div style="display:flex"><span>Email alerts</span><button role="switch" aria-checked="true" aria-label="Email alerts"></button></div>`)).toEqual(["Email alerts", "[x] Email alerts"]);
+  });
+
+  test("a heading that is a control keeps its heading mark", async () => {
+    expect(await read(`<h2 role="checkbox" aria-checked="true">Plans</h2><h3><label><input type="checkbox"> Wrapped</label></h3>`)).toEqual(["## [x] Plans", "### [ ] Wrapped"]);
+    expect(await read(`<h2 role="checkbox" aria-checked="true" aria-label="Plans"></h2>`)).toEqual(["## [x] Plans"]);
+  });
+
+  test("rows read one by one in a pass look the page's labels up once, and a later pass sees new ones", async () => {
+    const rows = Array.from({ length: 50 }, (_, i) => `<tr><td><input id="c${i}" type="checkbox" checked><label for="c${i}">Row ${i}</label></td></tr>`).join("");
+    const script = `async () => { const find = Document.prototype.querySelectorAll; let count = 0;
+      Document.prototype.querySelectorAll = function (s) { if (s === "label[for]") count += 1; return find.call(this, s); };
+      const pass = () => Array.from(document.querySelectorAll("tr"), (row) => ardiaBrowse.readable(row));
+      const first = pass(); const looked = count; await null; await null;
+      document.querySelector("label").remove(); document.querySelector("td").insertAdjacentHTML("beforeend", '<label for="c0">Renamed</label>');
+      return JSON.stringify([looked, first[0], first[49], pass()[0]]); }`;
+    expect(JSON.parse(String(await measure(`<table>${rows}</table>`, script)))).toEqual([1, "[x] Row 0", "[x] Row 49", "[x] Renamed"]);
+  });
+
   test("two hidden native switches side by side are read on their own", async () => {
     const hidden = (id: string): string => `<input id="${id}" type="checkbox" role="switch" aria-hidden="true" aria-checked="false">`;
     expect(await read(`<p>${hidden("one")}${hidden("two")}<label hidden for="one">Email</label></p>`)).toEqual(["[ ] [ ]"]);
