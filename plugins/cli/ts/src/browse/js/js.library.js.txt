@@ -412,6 +412,12 @@
           return null;
         }
       };
+      const frameFits = (el) => {
+        let own = false;
+        try { own = /^https?:/.test(el.contentDocument.URL); } catch (error) { own = false; }
+        const box = el.getBoundingClientRect();
+        return box.width >= 120 && box.height >= (own ? 20 : 80);
+      };
       const PICKERS = "select, [role=combobox], [role=listbox]";
       const picks = (picker) => opaque(picker) && !/^(INPUT|TEXTAREA)$/.test(picker.tagName) && !picker.matches(SEARCH) && !picker.closest("search, [role=search]") && !SWITCHER.test([picker.name || "", picker.id, picker.getAttribute("aria-label") || "",
         typeof picker.className === "string" ? picker.className : "", ...api.labelText(picker), picker.tagName === "SELECT" ? "" : norm(picker.innerText || "").slice(0, 80)].join(" "));
@@ -456,8 +462,7 @@
           if (inner.matches(IN_CONTENT) || (inner.matches(KEPT_PARTS) && shownOnPage(inner))) return null;
           if (inner.matches(FACETS) && opaque(inner)) return null;
           if (/^(IFRAME|FRAME)$/.test(inner.tagName) && shownOnPage(inner)) {
-            const box = inner.getBoundingClientRect();
-            if (box.width >= 120 && box.height >= 80) return null;
+            if (frameFits(inner)) return null;
           }
           if ((inner.tagName === "NAV" || roleOf(inner) === "navigation") && keeps(inner)) return null;
           if (inner.tagName === "A" && pointsHere(inner) && shownOnPage(inner)) anchors += 1;
@@ -536,7 +541,7 @@
         collapsed.sections += 1;
         collapsed.chars += chars;
         const shown = { names: [], size: 0, more: false };
-        const texts = removed.map((line) => norm(line.replace(/^-\s+/, ""))).filter((line) => line && line.length <= 40 && !/^\[/.test(line));
+        const texts = removed.map((line) => norm(line.replace(/^(-\s+)?(\[[ x-]\]\s*)?/, "").replace(/ \(selected\)$/, ""))).filter((line) => line && line.length <= 40 && !/^\[/.test(line));
         const often = new Map();
         for (const line of texts) often.set(line, (often.get(line) || 0) + 1);
         addNames(shown, texts.filter((line) => often.get(line) < 3).map((line) => (line.length > 30 ? line.slice(0, 29) + "…" : line)));
@@ -691,6 +696,66 @@
         if (!Number.isFinite(total) || total <= shown) return "";
         return `(${shown} of ${total} rows rendered; the grid is virtualized: sort, filter or scroll it to see others, or read -s <grid> --scroll)`;
       };
+      const TICK_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
+      const besides = (el, wanted) => [el.previousElementSibling, el.nextElementSibling].find((one) => one && wanted(one)) || null;
+      const drawsTick = (el) => !!el && el.hasAttribute("aria-checked") && TICK_ROLES.has(roleOf(el));
+      const shownFor = (el) => (el.tagName !== "INPUT" || el.getAttribute("aria-hidden") !== "true" ? null : drawsTick(el.parentElement) ? el.parentElement : besides(el, drawsTick));
+      const backing = (el) => (el.tagName === "INPUT" ? null : [...el.children].find((one) => shownFor(one) === el) || besides(el, (one) => shownFor(one) === el));
+      const ticks = (el) => el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio") && (!roleOf(el) || TICK_ROLES.has(roleOf(el))) && !shownFor(el);
+      const tick = (el) => (el.indeterminate ? "[-]" : el.checked ? "[x]" : "[ ]");
+      const walked = (el, beside) => {
+        for (let node = el; node && !node.contains(beside); node = node.parentElement) {
+          const st = getComputedStyle(node);
+          if (st.display === "none" || st.visibility === "hidden") return false;
+        }
+        return true;
+      };
+      const labelsOf = new Map();
+      const labelOf = (el) => {
+        if (!el.id) return null;
+        const home = el.getRootNode();
+        if (!labelsOf.has(home)) labelsOf.set(home, new Map(Array.from(home.querySelectorAll("label[for]"), (label) => [label.htmlFor, label]).reverse()));
+        return labelsOf.get(home).get(el.id) || null;
+      };
+      const CELL = "td, th, [role=gridcell], [role=cell], [role=columnheader], [role=rowheader]";
+      const labelBeside = (el) => {
+        const label = labelOf(el);
+        if (!label) return backing(el) ? labelBeside(backing(el)) : null;
+        return label.control === el && !label.contains(el) && (root.contains(label) || !root.contains(el)) && label.closest(CELL) === el.closest(CELL) && walked(label, el) ? label : null;
+      };
+      const stateOf = (el) => {
+        if (el.tagName === "INPUT") return shownFor(el) ? stateOf(shownFor(el)) : ticks(el) ? tick(el) : "";
+        const checked = el.getAttribute("aria-checked");
+        return !checked || !TICK_ROLES.has(roleOf(el)) ? "" : checked === "mixed" ? "[-]" : checked === "true" ? "[x]" : "[ ]";
+      };
+      const saidBeside = (el, name) => {
+        const says = (node) => (node.nodeType === 3 || (node.nodeType === 1 && shownOnPage(node))) && norm(node.textContent || "");
+        for (let node = el, up = 0; node && node !== root && up < 3 && !isCell(node); node = node.parentElement, up += 1) {
+          const texts = [];
+          for (const step of ["previousSibling", "nextSibling"]) {
+            let beside = node[step];
+            while (beside && !says(beside)) beside = beside[step];
+            if (beside) texts.push(says(beside).toLowerCase());
+          }
+          if (texts.length) return texts.some((text) => text.includes(name.toLowerCase()));
+        }
+        return false;
+      };
+      const inputState = (el) => {
+        if (!ticks(el) || labelBeside(el)) return "";
+        const name = norm(el.getAttribute("aria-label") || "");
+        return name && !el.closest("label") && !labelOf(el) && !saidBeside(el, name) ? tick(el) + " " + name : tick(el);
+      };
+      const ownState = (el) => {
+        const control = el.tagName === "LABEL" ? el.control : null;
+        if (el.tagName === "LABEL") return control && (!walked(control, el) || labelBeside(control) === el) ? stateOf(control) : "";
+        const state = stateOf(el);
+        if (!state || labelBeside(el)) return "";
+        const label = el.closest("label");
+        return label && label.control && label.control !== el && ticks(label.control) ? "" : state;
+      };
+      const statesIn = (el) => Array.from(el.querySelectorAll("input, label, [aria-checked]"), (one) => (!walked(one, el) ? "" : one.tagName !== "INPUT" ? ownState(one) : !ticks(one) || labelBeside(one) ? "" : tick(one))).filter(Boolean);
+      let owned = false;
       let buffer = "";
       let row = null;
       let frameDepth = 0;
@@ -698,7 +763,7 @@
       const NOT_CONTENT = /(^|[^a-z])(ads?|advert\w*|sponsored|doubleclick|googlesyndication|adservice|recaptcha|captcha)([^a-z]|$)|3rd party ad/i;
       const frameText = (el) => {
         const box = el.getBoundingClientRect();
-        if (box.width < 120 || box.height < 80) return;
+        if (!frameFits(el)) return;
         const title = norm(el.getAttribute("title") || el.getAttribute("name") || "") || "frame";
         const src = el.getAttribute("src") || "";
         if (NOT_CONTENT.test(`${title} ${el.id || ""} ${typeof el.className === "string" ? el.className : ""} ${src}`)) return;
@@ -722,6 +787,21 @@
           lines.push(`[frame "${title}" from another site, not read here: read ${el.src}]`);
         }
       };
+      const walkInside = (node, state) => {
+        const at = buffer.length + state.length + 2;
+        if (state) { buffer += ` ${state} `; owned = true; }
+        try {
+          for (const child of node.childNodes) walk(child);
+          if (node.shadowRoot) for (const child of node.shadowRoot.childNodes) walk(child);
+        } finally {
+          if (state) owned = false;
+        }
+        if (state && row && !norm(buffer.slice(at))) buffer += norm(node.getAttribute("aria-label") || "") + " ";
+      };
+      const oneLine = (node, state) => {
+        row = { cells: 0 };
+        try { walkInside(node, state); } finally { row = null; }
+      };
       const walk = (node) => {
         if (node.nodeType === 3) { buffer += node.nodeValue; return; }
         if (node.nodeType !== 1) return;
@@ -732,35 +812,56 @@
         }
         if (SKIP.has(node.tagName)) return;
         const style = getComputedStyle(node);
-        if (style.display === "none" || style.visibility === "hidden") return;
         const tag = node.tagName;
+        const list = tag === "OPTION" && node.selected ? node.closest("select") : null;
+        const picked = !!list && !list.multiple && list.size < 2;
+        if (!picked && (style.display === "none" || style.visibility === "hidden")) return;
         if (tag === "IFRAME" || tag === "FRAME") { frameText(node); return; }
-        if (!/^(INPUT|SELECT|TEXTAREA|IMG|A|BUTTON)$/.test(tag) && node.hasAttribute("aria-label") && !norm(node.textContent || "")) {
-          const label = iconLabel(node);
-          if (label) buffer += " [" + label + "] ";
+        if (tag === "INPUT") { if (!owned) buffer += ` ${inputState(node)} `; return; }
+        if (tag === "OPTION") {
+          if (!row) flush();
+          buffer += ` ${norm(node.label)}${node.selected && norm(node.label) ? " (selected)" : ""} `;
+          if (!row) flush();
           return;
         }
-        if (row) {
-          if (isCell(node)) {
-            if (row.cells++) buffer += " | ";
-          } else if (tag === "INPUT" || tag === "IMG") {
-            if (tag === "IMG" && node.alt) buffer += " " + node.alt + " ";
+        if (row && isCell(node) && row.cells++) buffer += " | ";
+        const state = owned ? "" : ownState(node);
+        if (state && node.hasAttribute("aria-label") && !norm(node.textContent || "")) {
+          const name = norm(node.getAttribute("aria-label") || "");
+          buffer += ` ${state} ${saidBeside(node, name) ? "" : name} `;
+          return;
+        }
+        if (!state && !/^(INPUT|SELECT|TEXTAREA|IMG|A|BUTTON)$/.test(tag) && node.hasAttribute("aria-label") && !norm(node.textContent || "")) {
+          if (stateOf(node) && labelBeside(node)) return;
+          const label = iconLabel(node);
+          const states = label && !owned ? statesIn(node) : [];
+          if (states.length < 2) {
+            if (label) buffer += states.length ? ` ${states[0]} ${label} ` : " [" + label + "] ";
             return;
-          } else if (BLOCK.test(tag) || style.display !== "inline") buffer += " ";
-          for (const child of node.childNodes) walk(child);
-          if (node.shadowRoot) for (const child of node.shadowRoot.childNodes) walk(child);
+          }
+          buffer += ` [${label}] `;
+        }
+        if (row) {
+          if (tag === "IMG") {
+            if (node.alt) buffer += " " + node.alt + " ";
+            return;
+          }
+          if (!isCell(node) && (BLOCK.test(tag) || style.display !== "inline")) buffer += " ";
+          walkInside(node, state);
           return;
         }
         if (isRow(node)) {
           flush();
-          row = { cells: 0 };
-          try {
-            for (const child of node.childNodes) walk(child);
-            if (node.shadowRoot) for (const child of node.shadowRoot.childNodes) walk(child);
-          } finally {
-            row = null;
-          }
+          oneLine(node, state);
           flush();
+          return;
+        }
+        const block = BLOCK.test(tag) || style.display === "block" || style.display === "flex" || style.display === "grid";
+        if (tag !== "LI" && (state || (tag === "LABEL" && node.control && stateOf(node.control))) && !node.querySelector(LAYOUT_INSIDE) && (node.innerText || "").length <= 500) {
+          if (block) flush();
+          else if (isCell(node) && node.previousElementSibling) buffer += " | ";
+          oneLine(node, state);
+          if (block) flush();
           return;
         }
         const landmarkRole = /^(navigation|contentinfo)$/.test(roleOf(node)) && (style.display !== "inline" || norm(node.innerText || "").length >= 100);
@@ -792,15 +893,22 @@
           }
         }
         const h = /^H([1-6])$/.exec(tag);
+        if ((h || tag === "LI") && (state || node.querySelector("select") || statesIn(node).length)) {
+          flush();
+          oneLine(node, state);
+          const t = norm(buffer);
+          buffer = "";
+          if (t && h) lines.push("", "#".repeat(Number(h[1])) + " " + t, "");
+          else if (t) lines.push("- " + t);
+          return;
+        }
         if (h) { flush(); const t = norm(blockText(node)); if (t) { lines.push(""); lines.push("#".repeat(Number(h[1])) + " " + t); lines.push(""); } return; }
         if (tag === "LI") { flush(); const t = norm(blockText(node)); if (t) lines.push("- " + t); return; }
         if (tag === "PRE") { flush(); lines.push("```"); lines.push(blockText(node).replace(/\n+$/, "")); lines.push("```"); return; }
-        if (tag === "INPUT" || tag === "IMG") { if (tag === "IMG" && node.alt) buffer += " " + node.alt + " "; return; }
+        if (tag === "IMG") { if (node.alt) buffer += " " + node.alt + " "; return; }
         if (isCell(node) && node.previousElementSibling) buffer += " | ";
-        const block = BLOCK.test(tag) || style.display === "block" || style.display === "flex" || style.display === "grid";
         if (block) flush();
-        for (const child of node.childNodes) walk(child);
-        if (node.shadowRoot) for (const child of node.shadowRoot.childNodes) walk(child);
+        walkInside(node, state);
         if (block) flush();
         if (tag === "TABLE" || GRID_ROLES.has(roleOf(node))) {
           const note = virtualNote(node);
