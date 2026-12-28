@@ -698,8 +698,16 @@
       };
       const TICK_ROLES = new Set(["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"]);
       const besides = (el, wanted) => [el.previousElementSibling, el.nextElementSibling].find((one) => one && wanted(one)) || null;
-      const drawsTick = (el) => !!el && el.hasAttribute("aria-checked") && TICK_ROLES.has(roleOf(el));
-      const shownFor = (el) => (el.tagName !== "INPUT" || el.getAttribute("aria-hidden") !== "true" ? null : drawsTick(el.parentElement) ? el.parentElement : besides(el, drawsTick));
+      const drawsTick = (el) => !!el && el.tagName !== "INPUT" && el.hasAttribute("aria-checked") && TICK_ROLES.has(roleOf(el));
+      const shownFor = (el) => (el.tagName !== "INPUT" || el.getAttribute("aria-hidden") !== "true" ? null : drawsTick(el.parentElement) ? el.parentElement : besides(el, (one) => drawsTick(one) && sameSetting(el, one)));
+      const sameSetting = (input, one) => {
+        const labels = labelsFor(input);
+        const named = (one.getAttribute("aria-labelledby") || "").split(/\s+/);
+        if (!labels.length || labels.some((label) => label.id && named.includes(label.id))) return true;
+        const said = labels.map((label) => norm(label.textContent || ""));
+        const name = norm(one.getAttribute("aria-label") || one.textContent || "");
+        return stateOf(one) === tick(input) && !labelsFor(one).length && (!name || said.includes(name));
+      };
       const backing = (el) => (el.tagName === "INPUT" ? null : [...el.children].find((one) => shownFor(one) === el) || besides(el, (one) => shownFor(one) === el));
       const ticks = (el) => el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio") && (!roleOf(el) || TICK_ROLES.has(roleOf(el))) && !shownFor(el);
       const tick = (el) => (el.indeterminate ? "[-]" : el.checked ? "[x]" : "[ ]");
@@ -711,17 +719,28 @@
         return true;
       };
       const labelsOf = new Map();
-      const labelOf = (el) => {
-        if (!el.id) return null;
+      const labelsFor = (el) => {
+        if (!el.id) return [];
         const home = el.getRootNode();
-        if (!labelsOf.has(home)) labelsOf.set(home, new Map(Array.from(home.querySelectorAll("label[for]"), (label) => [label.htmlFor, label]).reverse()));
-        return labelsOf.get(home).get(el.id) || null;
+        if (!labelsOf.has(home)) {
+          const byId = new Map();
+          for (const label of home.querySelectorAll("label[for]")) {
+            if (!byId.has(label.htmlFor)) byId.set(label.htmlFor, []);
+            byId.get(label.htmlFor).push(label);
+          }
+          labelsOf.set(home, byId);
+        }
+        return labelsOf.get(home).get(el.id) || [];
       };
+      const inReach = (one, from) => root.contains(one) || !root.contains(from);
+      const pictured = (label) => [...label.querySelectorAll("img[alt]:not([alt='']), [aria-label]:not([aria-hidden=true]), svg:not([aria-hidden=true]):has(title)")].some((one) => walked(one, label));
+      const printed = (label, el) => inReach(label, el) && walked(label, el) && (!!norm(label.innerText || "") || pictured(label));
       const CELL = "td, th, [role=gridcell], [role=cell], [role=columnheader], [role=rowheader]";
       const labelBeside = (el) => {
-        const label = labelOf(el);
-        if (!label) return backing(el) ? labelBeside(backing(el)) : null;
-        return label.control === el && !label.contains(el) && (root.contains(label) || !root.contains(el)) && label.closest(CELL) === el.closest(CELL) && walked(label, el) ? label : null;
+        const labels = labelsFor(el);
+        if (!labels.length) return backing(el) ? labelBeside(backing(el)) : null;
+        const fits = labels.filter((label) => label.control === el && !label.contains(el) && label.closest(CELL) === el.closest(CELL) && printed(label, el));
+        return fits.find((label) => root.contains(label)) || fits[0] || null;
       };
       const stateOf = (el) => {
         if (el.tagName === "INPUT") return shownFor(el) ? stateOf(shownFor(el)) : ticks(el) ? tick(el) : "";
@@ -729,26 +748,36 @@
         return !checked || !TICK_ROLES.has(roleOf(el)) ? "" : checked === "mixed" ? "[-]" : checked === "true" ? "[x]" : "[ ]";
       };
       const saidBeside = (el, name) => {
-        const says = (node) => (node.nodeType === 3 || (node.nodeType === 1 && shownOnPage(node))) && norm(node.textContent || "");
+        const holdsTick = (node) => node.nodeType === 1 && [node, ...node.querySelectorAll("input, [aria-checked]")].some((one) => ticks(one) || drawsTick(one));
+        const says = (node) => norm((node.nodeType === 3 ? node.nodeValue : node.nodeType === 1 && shownOnPage(node) && node.innerText) || "");
         for (let node = el, up = 0; node && node !== root && up < 3 && !isCell(node); node = node.parentElement, up += 1) {
           const texts = [];
+          let crowded = false;
           for (const step of ["previousSibling", "nextSibling"]) {
             let beside = node[step];
-            while (beside && !says(beside)) beside = beside[step];
-            if (beside) texts.push(says(beside).toLowerCase());
+            let text = "";
+            while (beside && !(text = says(beside)) && !holdsTick(beside)) beside = beside[step];
+            if (text) texts.push(text.toLowerCase());
+            else if (beside) crowded = true;
           }
-          if (texts.length) return texts.some((text) => text.includes(name.toLowerCase()));
+          if (texts.length || crowded) return texts.some((text) => text.includes(name.toLowerCase()));
         }
         return false;
       };
       const inputState = (el) => {
         if (!ticks(el) || labelBeside(el)) return "";
         const name = norm(el.getAttribute("aria-label") || "");
-        return name && !el.closest("label") && !labelOf(el) && !saidBeside(el, name) ? tick(el) + " " + name : tick(el);
+        return name && !el.closest("label") && !labelsFor(el).some((label) => printed(label, el)) && !saidBeside(el, name) ? tick(el) + " " + name : tick(el);
       };
       const ownState = (el) => {
-        const control = el.tagName === "LABEL" ? el.control : null;
-        if (el.tagName === "LABEL") return control && (!walked(control, el) || labelBeside(control) === el) ? stateOf(control) : "";
+        if (el.tagName === "LABEL") {
+          const control = el.control;
+          if (!control) return "";
+          const shown = shownFor(control);
+          const drawn = shown && inReach(shown, el) ? shown : control;
+          const beside = labelBeside(control);
+          return beside === el || !walked(drawn, el) || (!beside && !inReach(drawn, el)) ? stateOf(control) : "";
+        }
         const state = stateOf(el);
         if (!state || labelBeside(el)) return "";
         const label = el.closest("label");

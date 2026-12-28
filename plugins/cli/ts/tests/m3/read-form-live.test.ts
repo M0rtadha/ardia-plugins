@@ -28,6 +28,11 @@ async function answers(): Promise<string | null> {
 }
 
 async function read(html: string, selector = "main", folded = false): Promise<string[]> {
+  const text = await measure(html, "(s, folded) => { const el = document.querySelector(s); return folded ? ardiaBrowse.readPage(false, el).text : ardiaBrowse.readable(el); }", [selector, folded]);
+  return String(text).split("\n").filter(Boolean);
+}
+
+async function measure(html: string, script: string, args: unknown[] = []): Promise<unknown> {
   body = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Form</title><main>${html}</main></html>`;
   const browser = state.browser as Browser;
   const { targetId } = (await browser.send("Target.createTarget", { url: "about:blank", background: true })) as { targetId: string };
@@ -42,8 +47,7 @@ async function read(html: string, selector = "main", folded = false): Promise<st
       if (!ready) await new Promise((resolve) => setTimeout(resolve, 20));
     }
     expect(ready).toBe(true);
-    const text = String(await page.call("(s, folded) => { const el = document.querySelector(s); return folded ? ardiaBrowse.readPage(false, el).text : ardiaBrowse.readable(el); }", [selector, folded], { frame: page.mainFrame, read: true }));
-    return text.split("\n").filter(Boolean);
+    return await page.call(script, args, { frame: page.mainFrame, read: true });
   } finally {
     await browser.send("Target.closeTarget", { targetId });
   }
@@ -149,6 +153,82 @@ describe.skipIf(!CHROME)("read shows what a form holds, against headless Chrome"
     const beside = `<p><span role="switch" aria-checked="true" aria-label="News"></span> News</p><p><i><input type="checkbox" aria-label="Terms"></i> Terms</p>`;
     expect(await read(beside, "[role=switch]")).toEqual(["[x] News"]);
     expect(await read(beside, "i")).toEqual(["[ ] Terms"]);
+    expect(
+      await read(`<p><input type="checkbox" checked id="u" aria-label="Agree"><label for="u" hidden>Unseen</label></p>
+        <p><input type="checkbox" aria-label="Seat 1"><input type="checkbox" checked aria-label="Seat 2"> Seat 2</p>`),
+    ).toEqual(["[x] Agree", "[ ] Seat 1 [x] Seat 2"]);
+    expect(
+      await read(`<p><input id="q" type="checkbox" checked aria-label="Agree"><span><label hidden for="q">Agree</label> (required)</span></p>`),
+    ).toEqual(["[x] Agree (required)"]);
+    expect(
+      await read(`<div><button id="s" role="switch" aria-checked="true" aria-label="Mute"></button><label hidden for="s">Mute</label><label for="s"><span class="slider"></span></label></div>`),
+    ).toEqual(["[x] Mute"]);
+  });
+
+  test("a label keeps its own checkbox's state beside another control", async () => {
+    expect(
+      await read(`<div><label for="own">Own setting</label><input type="checkbox" id="own" aria-hidden="true"><button role="switch" aria-checked="true">Other setting</button></div>
+        <div><label for="off">Quiet hours</label><input type="checkbox" id="off" aria-hidden="true"><button role="switch" aria-checked="true"></button></div>
+        <div><button role="switch" aria-checked="true" aria-label="Email"></button><input type="checkbox" checked aria-hidden="true" id="same"><label for="same">Email</label></div>`),
+    ).toEqual(["[ ] Own setting", "[x] Other setting", "[ ] Quiet hours", "[x]", "[x] Email"]);
+  });
+
+  test("a switch and the hidden input behind it show one state when they share a label", async () => {
+    expect(
+      await read(`<div><button role="switch" aria-checked="true" aria-labelledby="l">On</button><input type="checkbox" checked aria-hidden="true" id="e" tabindex="-1"><label id="l" for="e">Email</label></div>`),
+    ).toEqual(["On", "[x] Email"]);
+  });
+
+  test("a label that prints no text leaves the state and the name to its control", async () => {
+    expect(
+      await read(`<div><button id="v" role="switch" aria-checked="true" aria-label="Mute"></button><label hidden for="v">Mute</label><label for="v"><svg aria-hidden="true"><title>Speaker</title></svg></label></div>`),
+    ).toEqual(["[x] Mute"]);
+    expect(
+      await read(`<div><span role="switch" aria-checked="true" aria-label="Mute"><input hidden aria-hidden="true" type="checkbox" checked id="m"></span><label for="m"><span class="slider"></span></label></div>`),
+    ).toEqual(["[x] Mute"]);
+    expect(await read(`<div><input hidden type="checkbox" checked id="w"><label for="w"><span class="slider"></span></label> Wifi</div>`)).toEqual(["[x]", "Wifi"]);
+    expect(await read(`<label>Digest <span role="switch" aria-checked="true"></span><input hidden aria-hidden="true" type="checkbox" checked></label>`)).toEqual(["Digest [x]"]);
+  });
+
+  test("a drawn label shows the state when its switch is outside the part being read", async () => {
+    const wifi = `<div><span role="switch" aria-checked="true" aria-label="Wifi"><input hidden aria-hidden="true" type="checkbox" checked id="z"></span><div id="settings"><label for="z"><span class="slider"></span></label> Wifi</div></div>`;
+    expect(await read(wifi, "#settings")).toEqual(["[x]", "Wifi"]);
+    const drawn = `<div><input type="checkbox" id="ic" checked style="opacity:0"><label for="ic"></label></div>`;
+    expect(await read(drawn, "label")).toEqual(["[x]"]);
+    expect(await read(drawn)).toEqual(["[x]"]);
+    const cells = `<table><tr><td id="pick"><input type="checkbox" id="row" checked><td id="name"><label for="row">Layla</label></table>`;
+    expect(await read(cells, "#name label")).toEqual(["[x] Layla"]);
+    expect(await read(cells)).toEqual(["[x] | Layla"]);
+    const pair = `<input type="checkbox" id="far" checked><p id="both"><label for="far">First</label> <label for="far">Second</label></p>`;
+    expect(await read(pair, "#both")).toEqual(["[x] First", "Second"]);
+  });
+
+  test("a label whose picture is hidden leaves the name to its control", async () => {
+    expect(
+      await read(`<div><button id="k" role="switch" aria-checked="true" aria-label="Mute"></button><label hidden for="k">Mute</label><label for="k"><img hidden alt="Speaker"></label></div>`),
+    ).toEqual(["[x] Mute"]);
+  });
+
+  test("two hidden native switches side by side are read on their own", async () => {
+    const hidden = (id: string): string => `<input id="${id}" type="checkbox" role="switch" aria-hidden="true" aria-checked="false">`;
+    expect(await read(`<p>${hidden("one")}${hidden("two")}<label hidden for="one">Email</label></p>`)).toEqual(["[ ] [ ]"]);
+  });
+
+  test("each of a checkbox's labels shows its state when it's the part being read", async () => {
+    const twice = `<label for="two">Outside</label><input type="checkbox" checked id="two"><p id="inside"><label for="two">Inside</label></p>`;
+    expect(await read(twice)).toEqual(["[x] Outside", "Inside"]);
+    expect(await read(twice, "#inside")).toEqual(["[x] Inside"]);
+    expect(await read(twice, "#inside label")).toEqual(["[x] Inside"]);
+  });
+
+  test("many checkboxes in a row are read in one pass", async () => {
+    const seats = (count: number): string => Array.from({ length: count }, (_, i) => `<input type="checkbox" aria-label="Seat ${i}">`).join("");
+    const reads = `(() => { const get = Object.getOwnPropertyDescriptor(Node.prototype, "textContent").get; let count = 0;
+      const inner = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "innerText").get;
+      Object.defineProperty(Node.prototype, "textContent", { configurable: true, get() { count += 1; return get.call(this); } });
+      Object.defineProperty(HTMLElement.prototype, "innerText", { configurable: true, get() { count += 1; return inner.call(this); } });
+      ardiaBrowse.readable(document.querySelector("main")); return count; })`;
+    expect(Number(await measure(seats(400), reads))).toBeLessThan(400 * 12);
   });
 
   test("a label beside its control carries the state, in the control's own cell", async () => {

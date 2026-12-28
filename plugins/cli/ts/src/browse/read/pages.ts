@@ -53,6 +53,7 @@ export const FRAME_MARK = '[frame "';
 const CHALLENGE =
   /just a moment|attention required|verify (that )?you are (a )?human|are you a robot|press (&|and) hold|captcha|human verification|security check|access denied|unusual traffic|request blocked|bot detection/iu;
 const CHALLENGE_MAX_TEXT = 1500;
+const FORM_MARKS = /\s?\[[x -]\]| \(selected\)/gu;
 const DIGITS = /^\p{Nd}+$/u;
 const PY_SPACE = new RegExp(`[${SPACE_CLASS}]+`, "u");
 const TRAILING_SPACE = new RegExp(`[${SPACE_CLASS}]+$`, "u");
@@ -724,7 +725,7 @@ export function readAt(): string {
 
 export function botCheck(title: string, text: string, status: unknown, counted = true): string | null {
   const blocked = status === 401 || status === 403 || status === 429;
-  if (!(blocked || CHALLENGE.test(title || "") || (len(text || "") < CHALLENGE_MAX_TEXT && CHALLENGE.test(text || "")))) return null;
+  if (!(blocked || CHALLENGE.test(title || "") || (len((text || "").replace(FORM_MARKS, "")) < CHALLENGE_MAX_TEXT && CHALLENGE.test(text || "")))) return null;
   if (counted) flag("read_bot_check", true);
   const what = status === 429 ? "a rate limit (HTTP 429)" : "a bot check or access block";
   return `this looks like ${what}, not the page's content: wait 30-60 s and read it again, try the site's other pages or another source, and say in your answer which sources stayed blocked`;
