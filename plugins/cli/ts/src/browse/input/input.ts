@@ -1,4 +1,5 @@
 import { Cancelled, later, shield, sleep, withSignal } from "../cdp/cancel.ts";
+import { LOST_MIDWAY } from "../act/retry.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown } from "../daemon-errors.ts";
 import { firstFrame } from "../state/frames-drawn.ts";
 import { Page, type PageInput, type Viewport, type Element } from "../state/page.ts";
@@ -102,7 +103,12 @@ export class Input implements PageInput {
     const added = modifiers.filter((modifier) => !this.heldKeys.has(modifier));
     for (const modifier of added) await this.modifierKey("rawKeyDown", modifier);
     await run();
-    for (const modifier of added.reverse()) await this.modifierKey("keyUp", modifier);
+    try {
+      for (const modifier of added.reverse()) await this.modifierKey("keyUp", modifier);
+    } catch (error) {
+      if (!(error instanceof BrowseError) || error instanceof ConnectionLost || error instanceof OutcomeUnknown || LOST_MIDWAY.has(error.code ?? "")) throw error;
+      throw new OutcomeUnknown("the click", `it was sent, but a modifier key couldn't be released (${error.message})`);
+    }
   }
 
   async withoutModifiers(run: () => Promise<void>): Promise<void> {

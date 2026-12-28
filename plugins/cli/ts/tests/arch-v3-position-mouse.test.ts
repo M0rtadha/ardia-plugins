@@ -708,6 +708,32 @@ describe("modifiers held during a click", () => {
     }
   });
 
+  test("a click that landed before its modifier failed to release has an unknown outcome", async () => {
+    for (const [command, argv] of [["click", ["#floorplan"]], ["mouse", ["click", "10", "20"]]] as const) {
+      const { state, page, cdpCalls } = makeMockPage();
+      const send = page.send;
+      let failures = 1;
+      page.send = (async (method: string, params?: Record<string, unknown>) => {
+        const answer = await send(method, params);
+        if (params?.["type"] === "keyUp" && failures-- > 0) throw new BrowseError("release failed");
+        return answer;
+      }) as Page["send"];
+      const error = await run(state, command, [...argv, "--modifiers", "Shift"]).catch((e: unknown) => e);
+      expect(cdpCalls.filter((c) => c.params["type"] === "mouseReleased")).toHaveLength(1);
+      expect([command, (error as BrowseError).code]).toEqual([command, "outcome_unknown"]);
+      expect(inputOf(page).holding).toBe(false);
+    }
+    const { page, element } = makeMockPage();
+    const send = page.send;
+    page.send = (async (method: string, params?: Record<string, unknown>) => {
+      if (params?.["type"] === "keyUp") throw new BrowseError("detached", null, "tab_detached");
+      return send(method, params);
+    }) as Page["send"];
+    inputOf(page).releaseAll = async () => true;
+    const detached = await click(page, element, false, 1, "left", null, null, ["Shift"]).catch((e: unknown) => e);
+    expect((detached as BrowseError).code).toBe("tab_detached");
+  });
+
   test("one modifier that can't be released doesn't leave the others down", async () => {
     const { state, page, cdpCalls } = makeMockPage();
     const send = page.send;
